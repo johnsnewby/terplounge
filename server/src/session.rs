@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use crossbeam_channel::{unbounded, Sender};
+use crossbeam_channel::{Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -344,6 +344,7 @@ pub async fn user_message(session_id: usize, msg: Message) -> E<()> {
                     sequence_number,
                     payload,
                     lang,
+                    sample_rate: session.sample_rate,
                 });
 
                 match result {
@@ -402,6 +403,7 @@ pub async fn user_connected(
                 sequence_number: session.sequence_number,
                 payload: session.buffer.clone(),
                 lang: session.language.clone(),
+                sample_rate: session.sample_rate,
             }) {
                 Ok(_) => log::debug!("Flushed session data"),
                 Err(e) => log::error!("Error flushing session buffer: {:?}", e),
@@ -497,6 +499,7 @@ pub async fn mark_session_for_closure(session_id: usize) {
         sequence_number: session.sequence_number,
         payload,
         lang,
+        sample_rate: session.sample_rate,
     }) {
         Ok(_) => (),
         Err(e) => log::error!("Error enqueuing final audio: {:?}", e),

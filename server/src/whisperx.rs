@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::json;
 use warp::ws::Message;
 
-use crate::error::{Er, E};
-use crate::translate::{resample, TranslationRequest, TranslationResponse, Translator};
+use crate::error::{E, Er};
+use crate::translate::{TranslationRequest, TranslationResponse, Translator, resample};
 
 #[derive(Deserialize, Debug)]
 struct RemoteWhisperSegment {
@@ -38,7 +38,7 @@ impl Translator for WhisperX {
         if audio_data.is_empty() {
             return Ok(());
         }
-        let data = resample(&audio_data, 44100_f64);
+        let data = resample(&audio_data, translation_request.sample_rate as f64);
 
         let url = format!(
             "{}?lang={}",

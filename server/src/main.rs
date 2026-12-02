@@ -30,10 +30,9 @@ async fn main() {
     log::debug!("Made WhisperCpp pool");
     if std::env::var("WHISPER_SERVER").is_ok() {
         std::thread::spawn(move || async {
-            set_current_thread_priority(ThreadPriority::Crossplatform(
-                HIGHER_PRIORITY.try_into().unwrap(),
-            ))
-            .unwrap();
+            ThreadPriority::Crossplatform(HIGHER_PRIORITY.try_into().unwrap())
+                .set_for_current()
+                .unwrap();
             let mut queue = queue::get_queue();
             let whisperx = WhisperX::new().unwrap();
             log::debug!("Waiting for WhisperX job");

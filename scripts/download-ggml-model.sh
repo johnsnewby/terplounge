@@ -19,7 +19,9 @@ function get_script_path() {
     fi
 }
 
-models_path="$(get_script_path)/models"
+# Models are expected by the server at <repo-root>/models/, so go one level
+# up from this script's directory (scripts/).
+models_path="$(dirname "$(get_script_path)")/models"
 
 # Whisper models
 models=( 

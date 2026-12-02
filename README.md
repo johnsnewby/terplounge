@@ -36,7 +36,7 @@ The calls which can be made with the UUID are:
 
 - `/chat?lang=XX&resource=YYY&rate=ZZZZ`
 
-	`lang` is a 2-letter language code, for instance `de`. If it's not specified, the backend will attempt to guess it. `rate` defaults to 48,000. Optionally `resource` identifies a resource bundle, as described below.
+	`lang` is a 2-letter language code, for instance `de`. If it's not specified, the backend will attempt to guess it. `rate` defaults to 44,100. Optionally `resource` identifies a resource bundle, as described below.
 
 - `/close/:uuid`
   marks the session for closure when all outstanding transcriptions have been completed.

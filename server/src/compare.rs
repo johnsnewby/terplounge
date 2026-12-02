@@ -1,4 +1,4 @@
-use crate::error::{Er, E};
+use crate::error::{E, Er};
 use crate::metadata::Metadata;
 use crate::session::find_session_with_uuid;
 use serde::Serialize;

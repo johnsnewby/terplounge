@@ -1,5 +1,5 @@
 use crate::error::E;
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use lazy_static::lazy_static;
 
 use crate::translate::{TranslationRequest, Translator};

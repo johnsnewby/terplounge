@@ -1,5 +1,6 @@
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction, audioadapter_buffers::owned::InterleavedOwned,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ pub struct TranslationRequest {
     pub sequence_number: usize,
     pub payload: Vec<f32>,
     pub lang: String,
+    pub sample_rate: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,30 +110,30 @@ impl ToString for TranslationResponses {
 pub const SEND_SAMPLE_MINIMUM_TIME_SECONDS: usize = 15;
 pub const SILENCE_TIME_MILLISECONDS: usize = 200;
 pub const SILENCE_AMPLITUDE_THRESHOLD: f32 = 0.005;
-//pub const SAMPLE_RATE: f64 = 44100f64;
 
 /**
  * does what is says.
  */
 pub fn resample(audio_data: &Vec<f32>, from_rate: f64) -> Vec<f32> {
-    let mut resampler = SincFixedIn::<f32>::new(
+    let parameters = SincInterpolationParameters::new(256, WindowFunction::BlackmanHarris2)
+        .f_cutoff(0.95)
+        .oversampling_factor(256)
+        .interpolation(SincInterpolationType::Linear);
+    let mut resampler = Async::<f32>::new_sinc(
         16000_f64 / from_rate,
-        10.0,
-        SincInterpolationParameters {
-            sinc_len: 256,
-            f_cutoff: 0.95,
-            interpolation: SincInterpolationType::Linear,
-            oversampling_factor: 256,
-            window: WindowFunction::BlackmanHarris2,
-        },
+        1.0,
+        &parameters,
         audio_data.len(),
         1,
+        FixedAsync::Input,
     )
     .unwrap(); // TODO: handle properly
 
-    let resampled = resampler.process(&[audio_data], None).unwrap();
-    let data = &resampled[0];
-    data.clone()
+    let input = InterleavedOwned::<f32>::new_from(audio_data.clone(), 1, audio_data.len()).unwrap();
+    let output = resampler
+        .process_all(&input, audio_data.len(), None)
+        .unwrap();
+    output.take_data()
 }
 
 /**
@@ -141,7 +143,7 @@ pub fn resample(audio_data: &Vec<f32>, from_rate: f64) -> Vec<f32> {
  * under SILENCE_AMPLITUDE_THRESHOLD. Return the buffer before the
  * pivot, and the part after to be retained for later processing TODO:
  * optimise!
-*/
+ */
 #[inline(always)]
 pub fn find_silence(buffer: &[f32], sample_rate: u32) -> Option<usize> {
     let min_samples: usize = SEND_SAMPLE_MINIMUM_TIME_SECONDS * sample_rate as usize;

@@ -1,6 +1,6 @@
 use crate::error::E;
 use crate::metadata::Metadata;
-use crate::session::{get_sessions, mark_session_for_closure_uuid, user_connected, SessionData};
+use crate::session::{SessionData, get_sessions, mark_session_for_closure_uuid, user_connected};
 use askama::Template; // bring trait in scope
 use bytes::Bytes;
 use rust_embed::RustEmbed;
@@ -9,8 +9,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use urlencoding::decode;
 use warp::reply::Json;
-use warp::{http::Response, Filter};
-use warp_range::{filter_range, get_range};
+use warp::{Filter, http::Response, http::StatusCode};
 
 #[derive(Template)]
 #[template(path = "index.html", escape = "none")]
@@ -135,11 +134,66 @@ pub async fn get_resource_filename(resource_path: String) -> E<String> {
     Ok(content_path)
 }
 
+/// Serve a file with optional HTTP Range support (needed for media seeking).
+async fn serve_file(
+    filename: &str,
+    mime_type: &str,
+    range: Option<String>,
+) -> std::result::Result<impl warp::Reply + use<>, warp::Rejection> {
+    let mut f = std::fs::File::open(filename).map_err(|_| warp::reject::not_found())?;
+    let file_len = f.metadata().map_err(|_| warp::reject::not_found())?.len();
+    let mut buffer = Vec::with_capacity(file_len as usize);
+    f.read_to_end(&mut buffer)
+        .map_err(|_| warp::reject::not_found())?;
+
+    let (status, body, content_range) = match range {
+        Some(range) if range.starts_with("bytes=") => {
+            let spec = &range["bytes=".len()..];
+            let parts: Vec<&str> = spec.split('-').collect();
+            let start: u64 = parts[0].trim().parse().unwrap_or(0);
+            let end: u64 = if parts.len() > 1 {
+                parts[1]
+                    .trim()
+                    .parse()
+                    .unwrap_or(file_len.saturating_sub(1))
+            } else {
+                file_len.saturating_sub(1)
+            };
+            if start >= file_len || start > end {
+                let response = Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("Content-Range", format!("bytes */{}", file_len))
+                    .body(Vec::<u8>::new())
+                    .map_err(|_| warp::reject::reject())?;
+                return Ok(response);
+            }
+            let end = end.min(file_len - 1);
+            let slice = buffer[start as usize..=end as usize].to_vec();
+            (
+                StatusCode::PARTIAL_CONTENT,
+                slice,
+                Some(format!("bytes {}-{}/{}", start, end, file_len)),
+            )
+        }
+        _ => (StatusCode::OK, buffer, None),
+    };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header("Content-Type", mime_type)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", body.len());
+    if let Some(cr) = content_range {
+        builder = builder.header("Content-Range", cr);
+    }
+    builder.body(body).map_err(|_| warp::reject::reject())
+}
+
 pub async fn serve() {
     let cors = warp::cors()
-    .allow_any_origin()
-    .allow_methods(vec!["GET", "POST", "PUT", "DELETE"])
-    .allow_headers(vec!["Content-Type", "Authorization"]);
+        .allow_any_origin()
+        .allow_methods(vec!["GET", "POST", "PUT", "DELETE"])
+        .allow_headers(vec!["Content-Type", "Authorization"]);
 
     let chat = warp::path("chat")
         .and(warp::query::<HashMap<String, String>>())
@@ -168,19 +222,21 @@ pub async fn serve() {
 
     let serve_resource = warp::get().and(
         warp::path!("serve_resource" / String)
-            .and(filter_range())
-            .and_then(|resource_path: String, range_header| async move {
-                let filename = get_resource_filename(
-                    decode(&resource_path)
-                        .expect("Invalid source path in serve_resource")
-                        .into_owned(),
-                )
-                .await
-                .unwrap();
-                let mime_type = mime_guess::from_path(&filename).first().unwrap();
-                log::debug!("Found MIME type {}", mime_type.as_ref());
-                get_range(range_header, &filename, mime_type.as_ref()).await
-            }),
+            .and(warp::header::optional::<String>("range"))
+            .and_then(
+                |resource_path: String, range_header: Option<String>| async move {
+                    let filename = get_resource_filename(
+                        decode(&resource_path)
+                            .expect("Invalid source path in serve_resource")
+                            .into_owned(),
+                    )
+                    .await
+                    .unwrap();
+                    let mime_type = mime_guess::from_path(&filename).first().unwrap();
+                    log::debug!("Found MIME type {}", mime_type.as_ref());
+                    serve_file(&filename, mime_type.as_ref(), range_header).await
+                },
+            ),
     );
 
     let status = warp::path!("status" / String).and_then(|uuid| async move {
@@ -218,7 +274,15 @@ pub async fn serve() {
     let changes = warp::get()
         .and(warp::path!("changes" / String / String / String))
         .and_then(|resource_path: String, uuid, lang| async move {
-            match crate::compare::changes(decode(&resource_path).expect("Invlude URL encoding in changes").into_owned(), uuid, lang).await {
+            match crate::compare::changes(
+                decode(&resource_path)
+                    .expect("Invlude URL encoding in changes")
+                    .into_owned(),
+                uuid,
+                lang,
+            )
+            .await
+            {
                 Ok(x) => {
                     let changes = x.clone();
                     let reply = warp::reply::json(&changes);
@@ -255,7 +319,59 @@ pub async fn serve() {
     #[derive(RustEmbed)]
     #[folder = "../client"]
     struct StaticContent;
-    let static_content_serve = warp_embed::embed(&StaticContent);
+
+    fn embed_reply(file: rust_embed::EmbeddedFile, actual_name: &str) -> impl warp::Reply + use<> {
+        let mime = mime_guess::from_path(actual_name).first_or_octet_stream();
+        warp::reply::with_header(
+            file.data.into_owned(),
+            "Content-Type",
+            mime.as_ref().to_string(),
+        )
+    }
+
+    let direct_serve = warp::path::tail().and_then(|tail: warp::path::Tail| async move {
+        match StaticContent::get(tail.as_str()) {
+            Some(file) => Ok(embed_reply(file, tail.as_str())),
+            None => Err(warp::reject::not_found()),
+        }
+    });
+
+    let directory_index = warp::path::tail().and(warp::path::full()).and_then(
+        |tail: warp::path::Tail, full: warp::path::FullPath| async move {
+            if full.as_str().ends_with('/') {
+                let filepath = format!("{}{}", tail.as_str(), "index.html");
+                if let Some(file) = StaticContent::get(&filepath) {
+                    return Ok(embed_reply(file, "index.html"));
+                }
+            }
+            Err(warp::reject::not_found())
+        },
+    );
+
+    let redirect = warp::path::tail().and(warp::path::full()).and_then(
+        |tail: warp::path::Tail, full: warp::path::FullPath| async move {
+            let filepath = if tail.as_str().is_empty() {
+                "index.html".to_string()
+            } else {
+                format!("{}/{}", tail.as_str(), "index.html")
+            };
+            if StaticContent::get(&filepath).is_some() && !full.as_str().ends_with('/') {
+                let new_path = format!("{}/", full.as_str());
+                return Ok(warp::redirect(
+                    warp::http::Uri::builder()
+                        .path_and_query(new_path.as_str())
+                        .build()
+                        .unwrap(),
+                ));
+            }
+            Err(warp::reject::not_found())
+        },
+    );
+
+    let static_content_serve = warp::any()
+        .and(direct_serve)
+        .or(directory_index)
+        .or(redirect);
 
     let routes = index
         .or(assets)
@@ -272,7 +388,7 @@ pub async fn serve() {
         .with(cors);
     log::debug!("Starting server");
     let listen;
-    if let Ok(x) = std::env::var(" LISTEN") {
+    if let Ok(x) = std::env::var("LISTEN") {
         listen = x.parse().unwrap();
     } else {
         listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3030);
