@@ -48,8 +48,6 @@ pub struct SessionData {
     #[serde(skip_serializing)]
     pub last_sequence: Option<usize>,
     #[serde(skip_serializing)]
-    pub recording: bool,
-    #[serde(skip_serializing)]
     pub recording_file: Option<String>,
     #[serde(skip_serializing)]
     pub transcript_file: Option<String>,
@@ -111,7 +109,6 @@ impl SessionData {
             silence_length: 0usize,
             uuid,
             resource,
-            recording: recording_file.is_some(),
             recording_file,
             transcript_file,
             valid: true,
@@ -297,11 +294,6 @@ where
     });
 }
 
-async fn remove_session(id: &usize) {
-    let mut sessions = SESSIONS.write().await;
-    sessions.remove(id);
-}
-
 pub async fn user_message(session_id: usize, msg: Message) -> E<()> {
     if !msg.is_binary() {
         // TODO: handle this
@@ -411,7 +403,7 @@ pub async fn user_connected(
             mutate_session(&session_id, |session| session.sequence_number += 1).await;
             match persist_session_data(&session, session.buffer.len()) {
                 Ok(_) => (),
-                Err(e) => log::error!("Error in final session data persist"),
+                Err(e) => log::error!("Error in final session data persist: {:?}", e),
             }
         }
 
@@ -518,16 +510,6 @@ pub async fn mark_session_for_closure(session_id: usize) {
     .await;
 }
 
-pub async fn expire_sessions() -> E<()> {
-    let now = Utc::now().timestamp();
-    for (session_id, session) in (*SESSIONS).read().await.iter() {
-        if now - session.updated_at.timestamp() > 86400 {
-            remove_session(session_id).await;
-        }
-    }
-    Ok(())
-}
-
 fn persist_session_data(session: &SessionData, length: usize) -> E<()> {
     if let Some(filename) = &session.recording_file {
         let spec = hound::WavSpec {
@@ -594,7 +576,6 @@ pub async fn restore_sessions() -> E<()> {
                 silence_length: 0,
                 sequence_number: 1,
                 last_sequence: Some(1),
-                recording: false,
                 recording_file: Some(format!("{}/{}/{}.wav", dir, s.uuid, s.uuid)),
                 transcript_file: Some(format!("{}/{}/{}.txt", dir, s.uuid, s.uuid)),
                 translations: Arc::new(Mutex::new(TranslationResponses::new_from_string(

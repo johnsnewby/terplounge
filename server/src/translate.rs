@@ -174,3 +174,126 @@ pub fn find_silence(buffer: &[f32], sample_rate: u32) -> Option<usize> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(seq: usize, seg: usize, num: usize, text: &str) -> TranslationResponse {
+        TranslationResponse {
+            sequence_number: seq,
+            translation: text.to_string(),
+            num_segments: num as i32,
+            segment_number: seg as i32,
+            segment_start: 0,
+            segment_end: 1,
+            uuid: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn find_silence_returns_none_for_short_buffers() {
+        let sample_rate = 8000;
+        let buffer = vec![0.0; (SEND_SAMPLE_MINIMUM_TIME_SECONDS * sample_rate as usize) - 1];
+        assert_eq!(find_silence(&buffer, sample_rate), None);
+    }
+
+    #[test]
+    fn find_silence_returns_none_for_loud_buffer() {
+        let sample_rate = 8000;
+        let min_samples = SEND_SAMPLE_MINIMUM_TIME_SECONDS * sample_rate as usize;
+        // constant loud signal never drops below the silence threshold
+        let buffer = vec![1.0; min_samples + 1000];
+        assert_eq!(find_silence(&buffer, sample_rate), None);
+    }
+
+    #[test]
+    fn find_silence_detects_silence_in_all_silent_buffer() {
+        let sample_rate = 8000;
+        let min_samples = SEND_SAMPLE_MINIMUM_TIME_SECONDS * sample_rate as usize;
+        let silence_window = sample_rate as usize * SILENCE_TIME_MILLISECONDS / 1000;
+        let buffer = vec![0.0; min_samples + silence_window + 1];
+        let pivot = find_silence(&buffer, sample_rate).expect("expected silence");
+        // pivot must be inside the silent stretch, past the minimum
+        assert!(pivot >= min_samples);
+        assert!(pivot < min_samples + silence_window);
+        // it returns the middle of the silence window
+        assert_eq!(pivot, min_samples + silence_window / 2);
+    }
+
+    #[test]
+    fn find_silence_detects_silence_after_loud_section() {
+        let sample_rate = 8000;
+        let min_samples = SEND_SAMPLE_MINIMUM_TIME_SECONDS * sample_rate as usize;
+        let silence_window = sample_rate as usize * SILENCE_TIME_MILLISECONDS / 1000;
+        let mut buffer = vec![1.0; min_samples + 5000];
+        buffer.extend(vec![0.0; silence_window + 1]);
+        let pivot = find_silence(&buffer, sample_rate).expect("expected silence");
+        assert!(pivot >= min_samples);
+        assert!(pivot < buffer.len());
+    }
+
+    #[test]
+    fn translation_responses_add_and_count() {
+        let mut responses = TranslationResponses::new();
+        assert_eq!(responses.translation_count().unwrap(), 0);
+        responses
+            .add_translation(&response(0, 0, 1, "hello"))
+            .unwrap();
+        assert_eq!(responses.translation_count().unwrap(), 1);
+        // adding a later sequence number extends the outer vector
+        responses
+            .add_translation(&response(2, 0, 1, "world"))
+            .unwrap();
+        assert_eq!(responses.translation_count().unwrap(), 2);
+        // the gap between sequences is left as None
+        assert_eq!(responses.0.len(), 3);
+    }
+
+    #[test]
+    fn translation_responses_to_string_joins_translations() {
+        let mut responses = TranslationResponses::new();
+        responses
+            .add_translation(&response(0, 0, 2, "hello"))
+            .unwrap();
+        responses
+            .add_translation(&response(0, 1, 2, "world"))
+            .unwrap();
+        assert_eq!(responses.to_string(), "helloworld");
+    }
+
+    #[test]
+    fn translation_responses_to_string_marks_missing_segments() {
+        let mut responses = TranslationResponses::new();
+        // fill only segment 1 of a 2-segment response, leaving segment 0 empty
+        responses
+            .add_translation(&response(0, 1, 2, "world"))
+            .unwrap();
+        assert_eq!(responses.to_string(), " ... world");
+    }
+
+    #[test]
+    fn resample_returns_data_at_same_rate() {
+        // 1 second of a sine wave at 16kHz
+        let data: Vec<f32> = (0..16000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let out = resample(&data, 16000.0);
+        assert!(!out.is_empty());
+        // same-rate resampling should preserve the signal (not all zeros)
+        assert!(out.iter().any(|&x| x.abs() > 1e-3));
+        // and roughly preserve length
+        assert!(out.len() >= data.len());
+        assert!(out.len() <= data.len() + 64);
+    }
+
+    #[test]
+    fn resample_from_8k_to_16k_doubles_length() {
+        // 1 second of a sine wave at 8kHz
+        let data: Vec<f32> = (0..8000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let out = resample(&data, 8000.0);
+        assert!(!out.is_empty());
+        assert!(out.iter().any(|&x| x.abs() > 1e-3));
+        // 8k -> 16k should roughly double the number of samples
+        assert!(out.len() >= data.len() * 2);
+        assert!(out.len() <= data.len() * 2 + 64);
+    }
+}
