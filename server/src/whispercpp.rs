@@ -30,7 +30,7 @@ impl Translator for WhisperCpp {
     fn translate(&self, translation_request: TranslationRequest) -> E<()> {
         log::debug!(
             "Sending job {} to translate",
-            &translation_request.session_id
+            translation_request.session_id
         );
         let session = match crate::session::get_session_sync(&translation_request.session_id) {
             Some(x) => x,

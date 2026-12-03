@@ -210,7 +210,7 @@ pub fn process_transcription(session_id: usize, response: &TranslationResponse) 
     log::debug!(
         "Sending {:?} to user\nSessionData is {}, last_sequence = {:?}",
         response,
-        json!(session).to_string(),
+        json!(session),
         session.last_sequence,
     );
     match session.transcription_sender_tx.as_ref() {
@@ -227,19 +227,18 @@ pub fn process_transcription(session_id: usize, response: &TranslationResponse) 
         .deref_mut()
         .add_translation(&response.clone())?;
 
-    if let Some(last) = session.last_sequence {
-        if session.sequence_number >= last && response.segment_number == response.num_segments - 1 {
-            if let Ok(translation_count) = session.get_translation_count() {
-                if translation_count > last {
-                    {
-                        log::debug!(
-                            "Last sequence set and reached. Finalizing session {}.",
-                            session_id
-                        );
-                        session.finalize_session();
-                    }
-                }
-            }
+    if let Some(last) = session.last_sequence
+        && session.sequence_number >= last
+        && response.segment_number == response.num_segments - 1
+        && let Ok(translation_count) = session.get_translation_count()
+        && translation_count > last
+    {
+        {
+            log::debug!(
+                "Last sequence set and reached. Finalizing session {}.",
+                session_id
+            );
+            session.finalize_session();
         }
     }
     Ok(())
@@ -300,63 +299,63 @@ pub async fn user_message(session_id: usize, msg: Message) -> E<()> {
         return Ok(());
     }
     let data = msg.into_bytes();
-    if let Some(session) = get_session(&session_id).await {
-        if let Some(ref _transcription_sender_tx) = session.transcription_sender_tx {
-            let mut v: Vec<f32> = data
-                .chunks_exact(4)
-                .map(|a| f32::from_le_bytes([a[0], a[1], a[2], a[3]]))
-                .collect();
+    if let Some(session) = get_session(&session_id).await
+        && let Some(ref _transcription_sender_tx) = session.transcription_sender_tx
+    {
+        let mut v: Vec<f32> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|a| f32::from_le_bytes([a[0], a[1], a[2], a[3]]))
+            .collect();
 
-            mutate_session(&session_id, |session| session.buffer.append(&mut v)).await;
+        mutate_session(&session_id, |session| session.buffer.append(&mut v)).await;
 
-            if let Some(pivot) = translate::find_silence(&session.buffer, session.sample_rate) {
-                log::debug!(
-                    "Comparing {} to {}",
-                    pivot,
-                    crate::translate::SEND_SAMPLE_MINIMUM_TIME_SECONDS
-                        * session.sample_rate as usize
-                );
-                let silence_length = if pivot
-                    == crate::translate::SEND_SAMPLE_MINIMUM_TIME_SECONDS
-                        * session.sample_rate as usize
-                {
-                    log::debug!("Silent for {} samples.", session.silence_length);
-                    session.silence_length + pivot
-                } else {
-                    0
-                };
+        if let Some(pivot) = translate::find_silence(&session.buffer, session.sample_rate) {
+            log::debug!(
+                "Comparing {} to {}",
+                pivot,
+                crate::translate::SEND_SAMPLE_MINIMUM_TIME_SECONDS * session.sample_rate as usize
+            );
+            let silence_length = if pivot
+                == crate::translate::SEND_SAMPLE_MINIMUM_TIME_SECONDS * session.sample_rate as usize
+            {
+                log::debug!("Silent for {} samples.", session.silence_length);
+                session.silence_length + pivot
+            } else {
+                0
+            };
 
-                log::debug!("Sending to translate, pivot={}", pivot);
-                let sequence_number = session.sequence_number;
-                let payload = session.buffer[..pivot].to_vec();
-                let lang = session.language.clone();
-                persist_session_data(&session, pivot)?;
-                let result = queue::get_queue().enqueue(translate::TranslationRequest {
-                    session_id,
-                    sequence_number,
-                    payload,
-                    lang,
-                    sample_rate: session.sample_rate,
-                });
+            log::debug!("Sending to translate, pivot={}", pivot);
+            let sequence_number = session.sequence_number;
+            let payload = session.buffer[..pivot].to_vec();
+            let lang = session.language.clone();
+            persist_session_data(&session, pivot)?;
+            let result = queue::get_queue().enqueue(translate::TranslationRequest {
+                session_id,
+                sequence_number,
+                payload,
+                lang,
+                sample_rate: session.sample_rate,
+            });
 
-                match result {
-                    Ok(_) => {
-                        drop(result);
-                        mutate_session(&session_id, |session| {
-                            session.silence_length = silence_length;
-                            session.buffer = session.buffer[pivot..].to_vec();
-                            session.sequence_number += 1;
-                        })
-                        .await;
-                    }
-                    Err(_) => {
-                        drop(result);
-                        mutate_session(&session_id, |session| {
-                            session.transcription_sender_tx = None;
-                            session.valid = false;
-                        })
-                        .await;
-                    }
+            match result {
+                Ok(_) => {
+                    drop(result);
+                    mutate_session(&session_id, |session| {
+                        session.silence_length = silence_length;
+                        session.buffer = session.buffer[pivot..].to_vec();
+                        session.sequence_number += 1;
+                    })
+                    .await;
+                }
+                Err(_) => {
+                    drop(result);
+                    mutate_session(&session_id, |session| {
+                        session.transcription_sender_tx = None;
+                        session.valid = false;
+                    })
+                    .await;
                 }
             }
         }
@@ -537,23 +536,23 @@ pub async fn restore_sessions() -> E<()> {
     if let Ok(dir) = std::env::var("RECORDINGS_DIR") {
         for entry in std::fs::read_dir(dir.clone())? {
             let entry = entry?;
-            if entry.metadata()?.is_dir() {
-                if let Ok(contents) = std::fs::read_to_string(format!(
+            if entry.metadata()?.is_dir()
+                && let Ok(contents) = std::fs::read_to_string(format!(
                     "{}/{}/metadata.json",
                     dir,
                     entry.file_name().to_str().expect("Could not get filename!")
+                ))
+            {
+                let mut saved: SavedSessionData = serde_json::from_str(&contents)?;
+                if let Ok(transcript) = std::fs::read_to_string(format!(
+                    "{}/{}/{}.txt",
+                    dir,
+                    entry.file_name().to_str().expect("Could not get filename!"),
+                    saved.uuid
                 )) {
-                    let mut saved: SavedSessionData = serde_json::from_str(&contents)?;
-                    if let Ok(transcript) = std::fs::read_to_string(format!(
-                        "{}/{}/{}.txt",
-                        dir,
-                        entry.file_name().to_str().expect("Could not get filename!"),
-                        saved.uuid
-                    )) {
-                        saved.transcript = Some(transcript);
-                    }
-                    saved_sessions.push(saved);
+                    saved.transcript = Some(transcript);
                 }
+                saved_sessions.push(saved);
             }
         }
         let mut next_id: usize = 0;

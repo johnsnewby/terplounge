@@ -3,6 +3,7 @@ use rubato::{
     WindowFunction, audioadapter_buffers::owned::InterleavedOwned,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use crate::error::E;
 
@@ -30,9 +31,9 @@ pub struct TranslationResponse {
     pub uuid: String,
 }
 
-impl ToString for TranslationResponse {
-    fn to_string(&self) -> String {
-        self.translation.clone()
+impl fmt::Display for TranslationResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.translation)
     }
 }
 
@@ -86,8 +87,8 @@ impl TranslationResponses {
     }
 }
 
-impl ToString for TranslationResponses {
-    fn to_string(&self) -> String {
+impl fmt::Display for TranslationResponses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut result = String::new();
 
         for responses in self.0.iter() {
@@ -103,7 +104,7 @@ impl ToString for TranslationResponses {
                 None => result.push_str(" .... "),
             }
         }
-        result
+        f.write_str(&result)
     }
 }
 
@@ -114,7 +115,7 @@ pub const SILENCE_AMPLITUDE_THRESHOLD: f32 = 0.005;
 /**
  * does what is says.
  */
-pub fn resample(audio_data: &Vec<f32>, from_rate: f64) -> Vec<f32> {
+pub fn resample(audio_data: &[f32], from_rate: f64) -> Vec<f32> {
     let parameters = SincInterpolationParameters::new(256, WindowFunction::BlackmanHarris2)
         .f_cutoff(0.95)
         .oversampling_factor(256)
@@ -129,7 +130,8 @@ pub fn resample(audio_data: &Vec<f32>, from_rate: f64) -> Vec<f32> {
     )
     .unwrap(); // TODO: handle properly
 
-    let input = InterleavedOwned::<f32>::new_from(audio_data.clone(), 1, audio_data.len()).unwrap();
+    let input =
+        InterleavedOwned::<f32>::new_from(audio_data.to_owned(), 1, audio_data.len()).unwrap();
     let output = resampler
         .process_all(&input, audio_data.len(), None)
         .unwrap();

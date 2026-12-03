@@ -57,7 +57,7 @@ impl TranslationQueue {
                     log::debug!("Skipping no longer valid session {}", session_id);
                 }
             }
-            log::warn!("Couldn't load session with id {}", &session_id);
+            log::warn!("Couldn't load session with id {}", session_id);
         }
         log::debug!("Receiver closed.");
         Ok(())
