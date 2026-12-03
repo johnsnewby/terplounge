@@ -17,5 +17,6 @@ models/
 assets/
 data/
 recordings/
+resources/
 venv/
 .env
